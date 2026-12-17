@@ -26,6 +26,7 @@ Music,
 Plus,
 Radio,
 RefreshCw,
+Sparkles,
 Star,
 Store,
 Sun,
@@ -426,7 +427,8 @@ export function App() {
     refetchInterval: (query) =>
       query.state.data?.importJobs.some((j) => j.status === "processing") ||
       query.state.data?.festival?.newsFetching ||
-      query.state.data?.festival?.lineupFetching
+      query.state.data?.festival?.lineupFetching ||
+      query.state.data?.discovery?.status === "searching"
         ? 5000
         : false,
   });
@@ -685,6 +687,13 @@ export function App() {
                     />
                     <FestivalForm
                     initial={null}
+                    discovery={data?.discovery ?? null}
+                    onOpenFestival={(id) => setView({ kind: "festival", id })}
+                    onDiscoveredAdded={(id) => {
+                      // 好手氣加入後停留在新增頁繼續加，只在背景抓陣容，
+                      // 不跳去該場頁面（點「✓ 已加入」才過去）。
+                      fetchLineup.mutate(id);
+                    }}
                     submitLabel="確認新增"
                     onCancel={backToList}
                     onSaved={(id) => {
@@ -762,7 +771,7 @@ export function App() {
 }
 
 // 底部 HUD 列：開始鈕（回總覽）、中間一條跑馬燈、右下角系統匣
-// 時鐘（純顯示，不再切換）。跑馬燈合併最新消息與演出資訊（現正
+// 時鐘（單擊無動作；藏了彩蛋，雙擊開啟作者 IG）。跑馬燈合併最新消息與演出資訊（現正
 // 演出垂直輪播）兩種模式，預設最新消息，點跑馬燈左邊的標籤
 // （「最新消息」／「演出中」）切換；最新消息內容點按開啟該則
 // 貼文，演出資訊照常垂直輪播。
@@ -781,6 +790,22 @@ function Taskbar({
 }) {
   const now = useNow();
   const [tickerMode, setTickerMode] = useState<"news" | "playing">("news");
+  // 彩蛋：右下角時鐘雙擊（400ms 內點兩次）開啟作者 IG，單擊無動作。
+  // 手動計時而不是只靠 onDoubleClick，觸控雙擊才也算數。
+  const lastClockTapRef = useRef(0);
+  const handleClockTap = () => {
+    const tappedAt = Date.now();
+    if (tappedAt - lastClockTapRef.current <= 400) {
+      lastClockTapRef.current = 0;
+      window.open(
+        "https://www.instagram.com/bosssiang/",
+        "_blank",
+        "noopener,noreferrer",
+      );
+    } else {
+      lastClockTapRef.current = tappedAt;
+    }
+  };
   // 系統匣時鐘固定顯示台北時間，不跟著瀏覽器／裝置的時區設定走——
   // 時區不是台北的環境（例如 UTC）之前會差 8 小時。
   const time = new Intl.DateTimeFormat("zh-TW", {
@@ -826,7 +851,8 @@ function Taskbar({
         </div>
         <div
           aria-label={`現在時間 ${time}，${date}`}
-          className="px-tray flex h-[52px] shrink-0 flex-col items-end justify-center text-right leading-tight"
+          onClick={handleClockTap}
+          className="px-tray flex h-[52px] shrink-0 touch-manipulation flex-col items-end justify-center text-right leading-tight select-none"
         >
           <span aria-hidden className="block text-[13px]">
             {time}
@@ -854,7 +880,7 @@ const TICKER_TEXT =
   "text-[14px] font-bold leading-tight text-[#7fd4ff] [text-shadow:2px_2px_0_rgba(0,0,0,0.85)]";
 
 // 左標籤就是切換鈕：點「最新消息」換演出中、點「演出中」換回
-// 最新消息（原本點右下角時鐘切換，時鐘現在純顯示時間）。
+// 最新消息（原本點右下角時鐘切換，時鐘現在單擊無動作）。
 function TickerLabel({
   current,
   onToggle,
@@ -902,6 +928,9 @@ function NowPlayingTicker({
   onToggle: () => void;
 }) {
   const reduceMotion = usePrefersReducedMotion();
+  // 整場只有單一無命名舞台時，跑馬燈也套節目表那個顏色。
+  const allUnnamedStage =
+    bands.length > 0 && bands.every((band) => !band.stage);
 
   const playing = useMemo(() => nowPlayingBands(bands, now), [bands, now]);
   const playingKey = playing.map((band) => band.id).join("|");
@@ -956,9 +985,12 @@ function NowPlayingTicker({
           className="flex h-full min-w-0 flex-1 items-stretch overflow-hidden"
         >
           {playing.map((band) => {
-            const color = band.stage
-              ? stageColor(band.stage, festival?.stageColors ?? {})
-              : undefined;
+            const color = stageColor(
+              band.stage,
+              festival?.stageColors ?? {},
+              band.day,
+              allUnnamedStage,
+            );
             return (
               <span
                 key={band.id}
@@ -989,9 +1021,12 @@ function NowPlayingTicker({
             style={carousel.trackStyle(52)}
           >
             {carouselBands.map((band, itemIndex) => {
-              const color = band.stage
-                ? stageColor(band.stage, festival?.stageColors ?? {})
-                : undefined;
+              const color = stageColor(
+                band.stage,
+                festival?.stageColors ?? {},
+                band.day,
+                allUnnamedStage,
+              );
               return (
                 <span
                   key={`${band.id}-${itemIndex}`}
@@ -1452,7 +1487,7 @@ function FestivalList({
             <span className="text-xs font-bold text-[var(--dim)]">
               {festival.bandCount > 0
                 ? `${festival.bandCount} 場演出${festival.wantCount > 0 ? ` · 想看 ${festival.wantCount} 場` : ""}`
-                : "陣容未抓"}
+                : "陣容即將釋出"}
             </span>
           </span>
         </button>
@@ -2129,11 +2164,12 @@ function TimetableUpload() {
           已送出判讀，進度看上方狀態卡；判讀完成會自動建好新的一頁。
         </p>
       ) : null}
-      <div className="mt-3.5 flex flex-wrap gap-2.5">
+      {/* 兩顆按鈕等寬等高（滿寬、h-12），上下排不因字數不同而大小不一。 */}
+      <div className="mt-3.5 flex flex-col gap-2.5">
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          className="inline-flex items-center gap-1.5 px-btn px-5 py-2 font-bold"
+          className="inline-flex h-12 w-full items-center justify-center gap-1.5 px-btn px-5 font-bold"
         >
           <Upload className="h-4 w-4" aria-hidden />
           {picked.length > 0 ? "再加時間表" : "選擇時間表"}
@@ -2145,16 +2181,156 @@ function TimetableUpload() {
             setError("");
             start.mutate();
           }}
-          className="px-btn-primary px-6 py-2 font-bold disabled:opacity-50"
+          className="inline-flex h-12 w-full items-center justify-center gap-1.5 px-btn-primary px-5 font-bold disabled:opacity-50"
         >
+          <Sparkles className="h-4 w-4" aria-hidden />
           {start.isPending
             ? "上傳中…"
             : `上傳時間表自動判讀${picked.length > 0 ? `（${picked.length} 張）` : ""}`}
         </button>
       </div>
-      <p className="mt-3.5 border-t-[3px] border-black pt-3 text-sm font-bold text-[var(--dim)]">
-        或在下面手動填寫新增：
-      </p>
+    </div>
+  );
+}
+
+// 好手氣：AI 找最近還沒加入的音樂祭，找到的逐場按「加入」就建頁
+// 並在背景自動抓陣容；加入後停留在這一頁（不跳走），該場立刻
+// 標「已加入」，可以接著加其他場。不放說明文字。
+function LuckyFind({
+  discovery,
+  onAdded,
+  onOpen,
+}: {
+  discovery: State["discovery"];
+  onAdded: (id: number) => void;
+  onOpen: (id: number) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  // 剛加入的場次先在本地標記，狀態重抓回來前按鈕就先變「已加入」，
+  // 不用等伺服器那份 candidates 更新。
+  const [justAdded, setJustAdded] = useState<Record<string, number>>({});
+  const searching = discovery?.status === "searching";
+  const candidates = discovery?.candidates ?? [];
+
+  const discover = useMutation({
+    mutationFn: () => api.discoverFestivals({ today: todayString() }),
+    onSuccess: ({ started }) => {
+      if (!started) setError("尋找中，等一下再看。");
+      queryClient.invalidateQueries({ queryKey: ["state"] });
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "尋找失敗，再試一次。"),
+  });
+
+  const add = useMutation({
+    mutationFn: (candidate: (typeof candidates)[number]) =>
+      api.addDiscoveredFestival({
+        name: candidate.name,
+        startDate: candidate.startDate,
+      }),
+    onSuccess: ({ id }, candidate) => {
+      setJustAdded((prev) => ({
+        ...prev,
+        [`${candidate.name}|${candidate.startDate}`]: id,
+      }));
+      queryClient.invalidateQueries({ queryKey: ["state"] });
+      // 只通知上層在背景抓陣容，不切頁，留在這裡繼續加。
+      onAdded(id);
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "加入失敗，再試一次。"),
+  });
+
+  return (
+    <div className="mt-3 px-card p-4">
+      <h2 className="text-lg font-bold text-[var(--ink-strong)]">好手氣</h2>
+      <button
+        type="button"
+        disabled={searching || discover.isPending}
+        onClick={() => {
+          setError("");
+          discover.mutate();
+        }}
+        className="mt-3.5 inline-flex h-12 w-full items-center justify-center gap-1.5 px-btn-vendor px-5 font-bold disabled:opacity-50"
+      >
+        <Sparkles className="h-4 w-4" aria-hidden />
+        {searching || discover.isPending ? "尋找中…" : "AI幫你找"}
+      </button>
+      {error ? (
+        <p role="alert" className="mt-3 text-sm font-bold text-[var(--danger)]">
+          {error}
+        </p>
+      ) : null}
+      {candidates.length > 0 ? (
+        <ul className="mt-3.5 flex flex-col gap-2.5">
+          {candidates.map((candidate) => {
+            const candidateKey = `${candidate.name}|${candidate.startDate}`;
+            const addedId =
+              candidate.addedFestivalId ?? justAdded[candidateKey] ?? null;
+            const addingThis =
+              add.isPending &&
+              add.variables?.name === candidate.name &&
+              add.variables?.startDate === candidate.startDate;
+            return (
+            <li
+              key={candidateKey}
+              className="flex items-center gap-3 px-row p-3"
+            >
+              <div className="min-w-0 flex-1">
+                {candidate.sourceUrl ? (
+                  <a
+                    href={candidate.sourceUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-bold text-[var(--link)] underline decoration-2 underline-offset-2 [overflow-wrap:anywhere]"
+                  >
+                    {candidate.name}
+                  </a>
+                ) : (
+                  <span className="font-bold [overflow-wrap:anywhere]">
+                    {candidate.name}
+                  </span>
+                )}
+                <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
+                  {formatRangeDots(candidate)}
+                  {candidate.location ? `・${candidate.location}` : ""}
+                </p>
+              </div>
+              {addedId ? (
+                <button
+                  type="button"
+                  onClick={() => onOpen(addedId)}
+                  className="shrink-0 px-btn px-4 py-2 font-bold"
+                >
+                  ✓ 已加入
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={add.isPending}
+                  onClick={() => {
+                    setError("");
+                    add.mutate(candidate);
+                  }}
+                  className="shrink-0 px-btn-primary px-4 py-2 font-bold disabled:opacity-50"
+                >
+                  {addingThis ? "加入中…" : "加入"}
+                </button>
+              )}
+            </li>
+            );
+          })}
+        </ul>
+      ) : discovery?.status === "done" ? (
+        <p role="status" className="mt-3 text-sm font-bold">
+          沒有找到
+        </p>
+      ) : discovery?.status === "failed" ? (
+        <p role="status" className="mt-3 text-sm font-bold text-[var(--danger)]">
+          尋找失敗，再按一次
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -2162,6 +2338,9 @@ function TimetableUpload() {
 function FestivalForm({
   initial,
   bands = [],
+  discovery = null,
+  onOpenFestival,
+  onDiscoveredAdded,
   submitLabel,
   onSaved,
   onCancel,
@@ -2169,6 +2348,10 @@ function FestivalForm({
 }: {
   initial: Festival | null;
   bands?: Band[];
+  discovery?: State["discovery"];
+  onOpenFestival?: (id: number) => void;
+  // 好手氣加入一場後呼叫（背景抓陣容用）；不切頁，留在新增頁繼續加。
+  onDiscoveredAdded?: (id: number) => void;
   submitLabel: string;
   onSaved: (id: number) => void;
   onCancel?: () => void;
@@ -2235,6 +2418,13 @@ function FestivalForm({
   return (
     <>
       {initial ? null : <TimetableUpload />}
+      {initial ? null : (
+        <LuckyFind
+          discovery={discovery}
+          onAdded={onDiscoveredAdded ?? (() => {})}
+          onOpen={onOpenFestival ?? onSaved}
+        />
+      )}
       <form onSubmit={submit} className="mt-3 px-card p-4">
       <h2 className="text-lg font-bold text-[var(--ink-strong)]">
         {initial ? "編輯音樂祭" : "新增音樂祭"}
@@ -2452,6 +2642,9 @@ const STAGE_ORDER = [
   "Sahara",
   "Yuma",
   "Quasar",
+  // CHOSEN FESTIVAL 邱聲 (poster column order)
+  "邱舞台",
+  "聲舞台",
 ];
 
 // Every festival's stages take their colors from its official
@@ -2553,13 +2746,53 @@ const STAGE_COLORS: Record<
   "傲頭厝（另行購票）": { bg: "#2b949a", ink: "#ffffff", onDark: "#6fd4da" },
 };
 
-// 這一場海報判讀出的舞台色優先（同名舞台在不同音樂祭顏色不同），
-// 沒有才用內建的海報色票。
+// 這一場節目表抓到的舞台色優先（同名舞台在不同音樂祭顏色不同），
+// 沒有才用內建的海報色票。同一舞台不同天顏色不同時，節目表色以
+// 「舞台名@日期」逐日存（邱聲邱舞台第一天粉紅、第二天橘黃），
+// 查色先看當天那筆。整場只有單一無命名舞台（全部演出 stage 都
+// 是 null）時，套節目表看到的那個顏色：存的是
+// "__unnamed_stage__"（分日再加「@日期」，如 rockin'on sonic
+// 第一天青、第二天粉紅）；舊資料若只存了一筆顏色（不管 key 叫
+// 什麼）也直接套那筆。有命名舞台的場次裡，舞台未公布的演出不
+// 套無命名色，免得把還沒公布誤認成單一舞台。
+const UNNAMED_STAGE_COLOR_KEY = "__unnamed_stage__";
+
 function stageColor(
-  stage: string,
+  stage: string | null,
   custom: StageColors,
+  day?: string | null,
+  allUnnamedStage = false,
 ): { bg: string; ink: string; onDark?: string } | undefined {
-  return custom[stage] ?? STAGE_COLORS[stage];
+  if (stage) {
+    if (day) {
+      const byDay = custom[`${stage}@${day}`];
+      if (byDay) return byDay;
+    }
+    return custom[stage] ?? STAGE_COLORS[stage];
+  }
+  if (!allUnnamedStage) return undefined;
+  if (day) {
+    const byDay = custom[`${UNNAMED_STAGE_COLOR_KEY}@${day}`];
+    if (byDay) return byDay;
+  }
+  const unnamed = custom[UNNAMED_STAGE_COLOR_KEY];
+  if (unnamed) return unnamed;
+  const entries = Object.entries(custom);
+  if (day) {
+    const dayEntries = entries.filter(([key]) => key.endsWith(`@${day}`));
+    if (dayEntries.length === 1) return dayEntries[0]?.[1];
+  }
+  if (entries.length === 1) return entries[0]?.[1];
+  const first = entries[0]?.[1];
+  if (
+    first &&
+    entries.every(
+      ([, color]) => color.bg === first.bg && color.ink === first.ink,
+    )
+  ) {
+    return first;
+  }
+  return undefined;
 }
 
 function stageRank(stage: string | null): number {
@@ -2901,6 +3134,11 @@ function Lineup({
     return [...seen].sort((a, b) => stageRank(a) - stageRank(b));
   }, [bands]);
 
+  // 整場只有單一無命名舞台：卡片與分組標題套節目表那個顏色
+  // （分日顏色由 stageColor 依演出日期挑）。
+  const allUnnamedStage =
+    bands.length > 0 && bands.every((band) => !band.stage);
+
   // 篩選中的舞台被整批刪掉後，篩選自動失效，不要卡在空清單。
   const effectiveStageFilter =
     stageFilter !== null && stagesPresent.includes(stageFilter)
@@ -2969,6 +3207,10 @@ function Lineup({
   const defaultDay = useMemo<string | null>(() => {
     const playingBand = bands.find((b) => nowPlayingIds.has(b.id));
     if (playingBand?.day) return playingBand.day;
+    // 陣容已公布、演出日期還沒公布的音樂祭（全部場次 day=null，
+    // 如浮現祭 2027、大港 2027）：直接開「日期未公布」清單，不要
+    // 落在第一天那個空日期上，看起來像還沒有陣容。
+    if (bands.length > 0 && bands.every((b) => !b.day)) return null;
     const today = new Date(taipeiWallClockMs(now))
       .toISOString()
       .slice(0, 10);
@@ -3040,9 +3282,12 @@ function Lineup({
   // 想看 list) and the 已取消／跨夜 badges, line 2 is just
   // 演出時間 / 舞台名稱.
   const renderBandRow = (band: Band, inWantList: boolean) => {
-    const color = band.stage
-      ? stageColor(band.stage, festival.stageColors)
-      : undefined;
+    const color = stageColor(
+      band.stage,
+      festival.stageColors,
+      band.day,
+      allUnnamedStage,
+    );
     return (
       <li key={band.id} className="min-w-0">
         <button
@@ -3079,8 +3324,10 @@ function Lineup({
               {band.name}
             </span>
             {nowPlayingIds.has(band.id) ? (
-              <span className="shrink-0 whitespace-nowrap border-2 border-black bg-[#e52521] px-1.5 py-0.5 text-xs font-bold text-white">
-                演出中
+              // 演出中篩選啟用時整份清單都在演出，標籤改標舞台名
+              // 才有資訊量；未啟用維持紅色「演出中」。
+              <span className="max-w-[55%] shrink-0 break-words border-2 border-black bg-[#e52521] px-1.5 py-0.5 text-center text-xs font-bold text-white [overflow-wrap:anywhere]">
+                {effectiveNowOnly ? (band.stage ?? "舞台未公布") : "演出中"}
               </span>
             ) : null}
             {inWantList && clashIds.has(band.id) ? (
@@ -3405,6 +3652,7 @@ function Lineup({
                       const color = stageColor(
                         effectiveStageFilter,
                         festival.stageColors,
+                        effectiveDay,
                       );
                       return color
                         ? { backgroundColor: color.bg, color: color.ink }
@@ -3513,9 +3761,12 @@ function Lineup({
             </p>
           ) : (
             stageGroups.map((group) => {
-              const color = group.stage
-                ? stageColor(group.stage, festival.stageColors)
-                : undefined;
+              const color = stageColor(
+                group.stage,
+                festival.stageColors,
+                effectiveDay,
+                allUnnamedStage,
+              );
               return (
                 <div key={group.stage ?? "no-stage"}>
                   <h3 className="px-group mb-1.5 mt-3.5 flex items-baseline justify-between gap-2 px-2.5 py-2 font-bold">
