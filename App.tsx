@@ -51,6 +51,7 @@ type Band = State["bands"][number];
 type StageColors = Festival["stageColors"];
 type ImportJob = State["importJobs"][number];
 type NewsItem = Festival["news"][number];
+type WeatherDay = Festival["weather"][number];
 
 // In-app pages: the festival list, one festival's own page (its
 // timetable, or its vendor page when page is "vendors"), and the
@@ -448,16 +449,36 @@ export function App() {
 
   // 底部跑馬燈的最新消息：官方 IG／Threads／FB 貼文摘要，快取在
   // 該場音樂祭上。點跑馬燈重抓；未結束的場次快取超過 12 小時
-  // （或還沒抓過）自動抓一次，過去活動不自動抓。
+  // （或還沒抓過）自動抓一次，過去活動不自動抓。活動日期的天氣
+  // 預報跟著同一次更新抓取快取，併入跑馬燈輪播；天氣抓失敗不
+  // 擋最新消息。
   const fetchNews = useMutation({
-    mutationFn: (festivalId: number) => {
+    mutationFn: async (festivalId: number) => {
       saveView(viewRef.current, window.scrollY);
-      return api.fetchFestivalNews({ festivalId });
+      const [news] = await Promise.allSettled([
+        api.fetchFestivalNews({ festivalId }),
+        api.refreshFestivalWeather({ festivalId }),
+      ]);
+      if (!news || news.status === "rejected") {
+        throw news?.status === "rejected"
+          ? news.reason
+          : new Error("最新消息更新失敗");
+      }
+      return news.value;
     },
     onError: () => {},
     onSettled: invalidate,
   });
   const newsAttempted = useRef<Set<number>>(new Set());
+  // 天氣比最新消息新鮮期短：活動 10 天內、快取超過 3 小時就單獨
+  // 刷新天氣，不必等 12 小時的最新消息更新。
+  const fetchWeather = useMutation({
+    mutationFn: (festivalId: number) =>
+      api.refreshFestivalWeather({ festivalId }),
+    onError: () => {},
+    onSettled: invalidate,
+  });
+  const weatherAttempted = useRef<Set<string>>(new Set());
 
   // 切頁：捲回頂部、關編輯，並把目前頁面存起來供重載還原。
   // 第一次掛載是還原（或冷開），不捲頂、也不覆蓋存好的紀錄
@@ -576,6 +597,31 @@ export function App() {
     fetchNews.mutate(tickerFestival.id);
     // fetchNews identity changes each render; the attempted-set guard
     // is what prevents repeat auto-fetches.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tickerFestival]);
+
+  useEffect(() => {
+    if (!tickerFestival || !tickerFestival.location) return;
+    const today = todayString();
+    const end = tickerFestival.endDate ?? tickerFestival.startDate;
+    if (end < today) return;
+    // 預報只涵蓋近十來天：活動還遠就先不抓，進入 10 天內才開始。
+    const daysUntilStart = Math.round(
+      (Date.parse(`${tickerFestival.startDate}T00:00:00Z`) -
+        Date.parse(`${today}T00:00:00Z`)) /
+        86_400_000,
+    );
+    if (daysUntilStart > 10) return;
+    const stale =
+      tickerFestival.weatherFetchedAt === null ||
+      Date.now() - tickerFestival.weatherFetchedAt > 3 * 3_600_000;
+    if (!stale) return;
+    const attemptKey = `${tickerFestival.id}:${tickerFestival.weatherFetchedAt ?? 0}`;
+    if (weatherAttempted.current.has(attemptKey)) return;
+    weatherAttempted.current.add(attemptKey);
+    fetchWeather.mutate(tickerFestival.id);
+    // fetchWeather identity changes each render; the attempted-set
+    // guard prevents repeat auto-fetches after a failure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tickerFestival]);
 
@@ -1061,8 +1107,10 @@ function NowPlayingTicker({
 
 // 最新消息跑馬燈：正在觀看的音樂祭（總覽是最接近的活動）官方
 // Instagram／Threads／Facebook 最新貼文摘要，逐則捲動播放，
-// 附平台標籤與貼文日期；點內容開啟正在播的該則貼文，左標籤
-// 切換演出資訊。還沒抓到就顯示狀態字、點內容抓取，不播假消息。
+// 附平台標籤與貼文日期；活動日期的天氣預報（地點、溫度、降雨
+// 機率）併入同一輪播、排在消息前面。點消息開啟正在播的該則
+// 貼文，點天氣更新天氣與最新消息，左標籤切換演出資訊。還沒
+// 抓到就顯示狀態字、點內容抓取，不播假消息。
 const PLATFORM_LABEL: Record<NewsItem["platform"], string> = {
   instagram: "IG",
   threads: "Threads",
@@ -1076,6 +1124,36 @@ function newsTickerText(item: NewsItem): string {
   return `${PLATFORM_LABEL[item.platform]}${date}　${item.summary}`;
 }
 
+function weatherTickerText(festival: Festival, day: WeatherDay): string {
+  const parts: string[] = [];
+  if (festival.location) parts.push(festival.location);
+  if (day.summary) parts.push(day.summary);
+  if (day.low !== null && day.high !== null) {
+    parts.push(`${day.low}–${day.high}°C`);
+  } else if (day.high !== null) {
+    parts.push(`${day.high}°C`);
+  } else if (day.low !== null) {
+    parts.push(`${day.low}°C`);
+  }
+  if (day.precipitationChance !== null) {
+    parts.push(`降雨機率 ${day.precipitationChance}%`);
+  }
+  if (festival.weatherFetchedAt !== null) {
+    const updated = new Intl.DateTimeFormat("zh-TW", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      timeZone: "Asia/Taipei",
+    }).format(new Date(festival.weatherFetchedAt));
+    parts.push(`（${updated} 更新）`);
+  }
+  return parts.join("　");
+}
+
+type TickerEntry =
+  | { kind: "news"; item: NewsItem }
+  | { kind: "weather"; day: WeatherDay };
+
 function NewsTicker({
   festival,
   fetching,
@@ -1088,28 +1166,48 @@ function NewsTicker({
   onToggle: () => void;
 }) {
   const items = festival?.news ?? [];
+  // 只播還沒過的活動日天氣：活動結束（或某天已過）就不再顯示
+  // 舊預報。
+  const today = todayString();
+  const weatherDays = festival
+    ? festival.weather.filter(
+        (day) =>
+          day.date >= today &&
+          day.date <= (festival.endDate ?? festival.startDate),
+      )
+    : [];
+  const entries: TickerEntry[] = [
+    ...weatherDays.map((day): TickerEntry => ({ kind: "weather", day })),
+    ...items.map((item): TickerEntry => ({ kind: "news", item })),
+  ];
   const [index, setIndex] = useState(0);
   const signature = festival
-    ? `${festival.id}:${items.map((i) => i.url).join("|")}`
+    ? `${festival.id}:${weatherDays.map((d) => d.date).join("|")}:${festival.weatherFetchedAt ?? 0}:${items.map((i) => i.url).join("|")}`
     : "";
 
-  // 換一場音樂祭（或抓到新消息）就從第一則重新播。
+  // 換一場音樂祭（或抓到新消息／新天氣）就從第一則重新播。
   useEffect(() => {
     setIndex(0);
   }, [signature]);
 
-  const item = items.length > 0 ? items[index % items.length] : undefined;
-  const text = item ? newsTickerText(item) : "";
+  const entry =
+    entries.length > 0 ? entries[index % entries.length] : undefined;
+  const text =
+    entry && festival
+      ? entry.kind === "weather"
+        ? `天氣 ${Number(entry.day.date.slice(5, 7))}/${Number(entry.day.date.slice(8, 10))}　${weatherTickerText(festival, entry.day)}`
+        : newsTickerText(entry.item)
+      : "";
   // 捲動時間跟字數走，速度大致固定；播完換下一則。
   const duration = Math.min(20, Math.max(6, text.length * 0.34));
   useEffect(() => {
-    if (!item) return;
+    if (!entry) return;
     const t = setTimeout(
       () => setIndex((i) => i + 1),
       duration * 1000,
     );
     return () => clearTimeout(t);
-  }, [item, index, duration]);
+  }, [entry, index, duration]);
 
   if (!festival)
     return (
@@ -1127,15 +1225,15 @@ function NewsTicker({
   return (
     <div className={TICKER_SHELL}>
       <TickerLabel current="news" onToggle={onToggle} />
-      {item ? (
+      {entry?.kind === "news" ? (
         // 點內容開啟正在播的這一則貼文（新分頁）；換下一則時
         // 連結跟著換，點到的就是看到的那則。
         <a
           key={`${signature}-${index}`}
-          href={item.url}
+          href={entry.item.url}
           target="_blank"
           rel="noreferrer"
-          aria-label={`${festival.name} 最新消息：${newsTickerText(item)}。點按開啟貼文`}
+          aria-label={`${festival.name} 最新消息：${newsTickerText(entry.item)}。點按開啟貼文`}
           title="開啟貼文"
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center overflow-hidden hover:bg-[#141438] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#fbd000]"
         >
@@ -1148,17 +1246,45 @@ function NewsTicker({
               style={{ animationDuration: `${duration}s` }}
             >
               <span
-                className={`ticker-platform ticker-platform-${item.platform}`}
+                className={`ticker-platform ticker-platform-${entry.item.platform}`}
               >
-                {PLATFORM_LABEL[item.platform]}
-                {item.date
-                  ? ` ${Number(item.date.slice(5, 7))}/${Number(item.date.slice(8, 10))}`
+                {PLATFORM_LABEL[entry.item.platform]}
+                {entry.item.date
+                  ? ` ${Number(entry.item.date.slice(5, 7))}/${Number(entry.item.date.slice(8, 10))}`
                   : ""}
               </span>{" "}
-              {item.summary}
+              {entry.item.summary}
             </span>
           </span>
         </a>
+      ) : entry?.kind === "weather" ? (
+        // 天氣沒有貼文可開：點按更新天氣與最新消息。
+        <button
+          key={`${signature}-${index}`}
+          type="button"
+          onClick={onRefetch}
+          disabled={fetching || !onRefetch}
+          aria-label={`${festival.name} 活動天氣：${text}。點按更新天氣與最新消息`}
+          title="更新天氣與最新消息"
+          className="flex h-full min-w-0 flex-1 cursor-pointer items-center overflow-hidden text-left hover:bg-[#141438] disabled:cursor-default disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#fbd000]"
+        >
+          <span
+            aria-hidden
+            className={`ticker-scroll min-w-0 flex-1 overflow-hidden whitespace-nowrap ${TICKER_TEXT}`}
+          >
+            <span
+              className="ticker-scroll-inner"
+              style={{ animationDuration: `${duration}s` }}
+            >
+              <span className="ticker-platform ticker-platform-weather">
+                天氣{" "}
+                {Number(entry.day.date.slice(5, 7))}/
+                {Number(entry.day.date.slice(8, 10))}
+              </span>{" "}
+              {weatherTickerText(festival, entry.day)}
+            </span>
+          </span>
+        </button>
       ) : (
         <button
           type="button"
